@@ -9,7 +9,8 @@ from pathlib import Path
 ALIASES = {
     "ref": "位号|器件位号|designator|designators|ref|reference|refdes|references",
     "qty": "数量|qty|quantity|count",
-    "value": "值|value|name|名称|器件名称|参数|规格|comment",
+    "value": "值|value|name|名称|器件名称|参数|规格",
+    "comment": "comment|注释|备注",
     "footprint": "封装|封装名称|footprint|package",
     "part": "供应商编号|供应商料号|物料编号|物料编码|立创编号|立创商城编号|lcsc part|lcsc part #|lcsc|supplier part|supplier part number|supplier part #",
     "mpn": "制造商编号|制造商料号|厂商编号|manufacturer part|manufacturer part number|mpn",
@@ -59,6 +60,7 @@ def rows(path):
 class Part:
     line:int
     value:str
+    comment:str
     footprint:str
     part:str
     mpn:str
@@ -106,7 +108,7 @@ def parse(path):
                       for k,aliases in ALIASES.items()}
                 if cols["ref"] is None and line<=24:
                     continue
-                if cols["ref"] is None or not any(cols[x]!=None for x in ("value","footprint","part","mpn")):
+                if cols["ref"] is None or not any(cols[x] is not None for x in ("value","comment","footprint","part","mpn")):
                     raise ValueError("缺少有效的 BOM 表头")
                 columns=cols
                 continue
@@ -125,7 +127,9 @@ def parse(path):
                     raise ValueError("单价异常")
                 price=str(number.normalize())
             fit=parse_fit(get("fit"),False) and parse_fit(get("dnp"),True)
-            item=Part(line,get("value"),get("footprint"),get("part").upper(),get("mpn"),fit,price)
+            value=get("value") or get("comment")
+            comment=get("comment") if get("comment")!=value else ""
+            item=Part(line,value,comment,get("footprint"),get("part").upper(),get("mpn"),fit,price)
             for ref in refs:
                 if ref in result:
                     raise ValueError(f"位号 {ref} 重复，首次出现于第 {result[ref].line} 行")
@@ -150,7 +154,7 @@ def compare(old,new):
     for ref in sorted(old.keys()|new.keys(),key=natural):
         a,b=old.get(ref),new.get(ref)
         if a and b:
-            fields=[k for k in ("value","footprint","part","mpn","fit","price") if getattr(a,k)!=getattr(b,k)]
+            fields=[k for k in ("value","comment","footprint","part","mpn","fit","price") if getattr(a,k)!=getattr(b,k)]
             kind="changed" if fields else "same"
         else:
             kind="added" if b else "removed"
@@ -179,17 +183,31 @@ def main():
     p.add_argument("before",type=Path)
     p.add_argument("after",type=Path)
     p.add_argument("--json",type=Path,help="保存 JSON 报告")
+    p.add_argument("--html",type=Path,help="保存可离线查看的 HTML 报告")
     p.add_argument("--check",action="store_true",help="有待复核风险时返回 1")
     args=p.parse_args()
     try:
         report=compare(parse(args.before),parse(args.after))
         raw=json.dumps(report,ensure_ascii=False,indent=2)
+        targets=[p for p in (args.json,args.html) if p]
+        paths=[args.before,args.after]
+        for target in targets:
+            if any(target.resolve()==s.resolve() or (target.exists() and s.exists()
+                       and target.samefile(s)) for s in paths):
+                raise ValueError("输出不能覆盖输入，且两个输出不能相同")
+            paths.append(target)
+        for target in targets:
+            target.parent.mkdir(parents=True,exist_ok=True)
+        if args.html:
+            from report import render
+            args.html.write_text(render(report,args.before.name,args.after.name),encoding="utf-8")
         if args.json:
-            if args.json.resolve() in (args.before.resolve(),args.after.resolve()):
-                raise ValueError("输出不能覆盖输入")
             args.json.write_text(raw+"\n",encoding="utf-8")
-        else:
+        if not targets:
             print(raw)
+        else:
+            c=report["counts"]
+            print(f"新增 {c['added']}  移除 {c['removed']}  修改 {c['changed']}  不变 {c['same']}  待核对 {len(report['risks'])}")
         return 1 if args.check and report["risks"] else 0
     except (OSError,ValueError) as e:
         print(str(e),file=sys.stderr)

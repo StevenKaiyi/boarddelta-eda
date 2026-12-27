@@ -5,6 +5,8 @@ __pycache__/
 *.xlsx
 *.xls
 *.csv
+*.tsv
+*.json
 !examples/*.csv
 *.zip
 out/
