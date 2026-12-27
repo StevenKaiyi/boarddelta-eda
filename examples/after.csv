@@ -1,0 +1,6 @@
+Designator,Quantity,Value,Footprint,Supplier Part,Unit Price,DNP
+"R1,R3",2,10k,R0603,C-DEMO-001,0.03,0
+R2,1,4.7k,R0402,C-DEMO-005,0.04,0
+D1,1,LED,LED0603,C-DEMO-003,0.20,1
+C2,1,1uF,C0603,,0.11,0
+U1,1,Timer,SOIC8,C-DEMO-004,1.10,0
