@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.eprj*
+*.xlsx
+*.xls
+*.csv
+!examples/*.csv
+*.zip
+out/
+*.log
+*.env
+.idea/
+.vscode/
+*.html
