@@ -15,15 +15,10 @@ def request_for(name, page=None, single_page=False):
     return """
 const expected = %s;
 const current = async () => await eda.dmt_Project.getCurrentProjectInfo();
-// A freshly opened headless session may initially have no bound project.
-let p;
-for (let n = 0; n < 4; n++) {
-    const ready = await eda.dmt_Project.waitForReady(undefined, 8000);
-    const candidate = await current();
-    if (candidate?.uuid && candidate.friendlyName !== expected) throw Error("Wrong project");
-    if (ready && candidate?.uuid) { p = candidate; break; }
-}
-if (!p) throw Error("工程尚未就绪，未执行导出");
+const ready = await eda.dmt_Project.waitForReady(undefined, 12000);
+const p = await current();
+if (p?.uuid && p.friendlyName !== expected) throw Error("Wrong project");
+if (!ready || !p?.uuid) return {waitingForProject: true};
 const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
 if (!Array.isArray(pages) || !pages.length) throw Error("未找到原理图页");
 const requested = %s;
@@ -53,12 +48,19 @@ return await file.text();
 
 def fetch(exe, session, name, page=None, single_page=False):
     cmd = [exe, "invoke", "--session", session, "--timeout", "80000", "--code-file", "-"]
-    run = subprocess.run(cmd, input=request_for(name, page, single_page), capture_output=True,
-                         encoding="utf-8", timeout=90, check=False)
-    response = json.loads(run.stdout.lstrip("\ufeff"))
-    if run.returncode or response.get("ok") is not True:
-        raise ValueError("EDA 导出失败，请确认会话、工程名和原理图页。"
-                         + str(response.get("error", {}).get("message", "")))
+    # Re-enter the editor after it binds a fresh session to a project.
+    # Retry only an explicit pre-export sentinel, never a failed export.
+    for _ in range(6):
+        run = subprocess.run(cmd, input=request_for(name, page, single_page), capture_output=True,
+                             encoding="utf-8", timeout=90, check=False)
+        response = json.loads(run.stdout.lstrip("\ufeff"))
+        if run.returncode or response.get("ok") is not True:
+            raise ValueError("EDA 导出失败，请确认会话、工程名和原理图页。"
+                             + str(response.get("error", {}).get("message", "")))
+        if response.get("value") != {"waitingForProject": True}:
+            break
+    else:
+        raise ValueError("工程尚未就绪，未执行导出")
     if not isinstance(response.get("value"), str):
         raise ValueError("未收到物料清单文本")
     return response["value"]

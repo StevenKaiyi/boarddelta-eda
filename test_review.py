@@ -1,9 +1,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
 
 from boarddelta import parse, compare
-from eda_export import request_for
+from eda_export import request_for, fetch
 
 HERE = Path(__file__).parent / "examples"
 
@@ -51,6 +53,21 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("waitForDocumentReady", request_for("demo", "p1"))
         self.assertIn('const requested = null', request_for("demo"))
         self.assertIn("uuid !== doc.uuid", request_for("demo"))
+
+    @patch("eda_export.subprocess.run")
+    def test_cold_start(self, run):
+        waiting = CompletedProcess([], 0, '{"ok":true,"value":{"waitingForProject":true}}')
+        done = CompletedProcess([], 0, '{"ok":true,"value":"sample"}')
+        run.side_effect = [waiting, waiting, done]
+        self.assertEqual(fetch("eda", "test", "demo"), "sample")
+        self.assertEqual(run.call_count, 3)
+
+    @patch("eda_export.subprocess.run")
+    def test_do_not_retry_failed_export(self, run):
+        run.return_value = CompletedProcess([], 1, '{"ok":false,"error":{"message":"Wrong project"}}')
+        with self.assertRaisesRegex(ValueError, "Wrong project"):
+            fetch("eda", "test", "demo")
+        run.assert_called_once()
 
     def test_xlsx_formula_rejected(self):
         try:
