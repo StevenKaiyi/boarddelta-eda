@@ -1,0 +1,68 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from boarddelta import parse, compare
+from eda_export import request_for
+
+HERE = Path(__file__).parent / "examples"
+
+
+class ReviewTests(unittest.TestCase):
+    def read(self, table):
+        with TemporaryDirectory() as d:
+            p = Path(d) / "review.csv"
+            p.write_text(table, encoding="utf-8")
+            return parse(p)
+
+    def test_shift_without_purchasing_delta(self):
+        r = compare(parse(HERE/"swap-a.csv"), parse(HERE/"swap-b.csv"), 100)
+        self.assertEqual(r["purchase_delta"], {})
+        self.assertEqual(r["counts"]["changed"], 2)
+        self.assertEqual([n["ref"] for n in r["risks"]], ["R1", "R2"])
+        self.assertEqual([(e["lost"], e["gained"]) for e in r["trace"]],
+                         [(["R1"],["R2"]), (["R2"],["R1"])])
+        self.assertEqual(r["batch"]["delta_cny"], "0.00")
+
+    def test_batch_excludes_dnp_and_unknown(self):
+        r = compare(parse(HERE/"before.csv"),parse(HERE/"after.csv"),100)
+        self.assertEqual(r["batch"]["delta_cny"], "-16.00")
+        self.assertEqual(r["batch"]["purchase_delta"]["C-DEMO-003"], -100)
+        self.assertEqual(r["missing_codes"]["new"], ["C2"])
+        for n in (True, 0, -5, 1.01, 1000001):
+            with self.assertRaises(ValueError):
+                compare({}, {}, n)
+
+    def test_same_code_multiple_packages(self):
+        b = self.read("位号,值,封装,供应商编号\nR1,10k,R0603,AA\nR2,10k,R0402,AA")
+        self.assertEqual(len(compare(b,b)["risks"]), 2)
+
+    def test_do_not_silently_shift_columns(self):
+        for case in ["位号,值,封装\nR1,R2,10k,R0402",
+                     "位号,值,DNP,装配\nR1,10k,1,1",
+                     "位号,值,DNP,装配\nR1,10k,unknown,0",
+                     "位号,值,供应商编号,立创编号\nC1,1n,A,B",
+                     "位号,值,单价\nR1,1k,1e-500"]:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.read(case)
+
+    def test_eda_page_choice(self):
+        self.assertIn("matches.length !== 1", request_for("demo", single_page=True))
+        self.assertIn("waitForDocumentReady", request_for("demo", "p1"))
+        self.assertIn('const requested = null', request_for("demo"))
+        self.assertIn("uuid !== doc.uuid", request_for("demo"))
+
+    def test_xlsx_formula_rejected(self):
+        try:
+            import openpyxl
+        except ImportError:
+            self.skipTest("optional XLSX")
+        with TemporaryDirectory() as d:
+            path = Path(d) / "case.xlsx"
+            w = openpyxl.Workbook()
+            w.active.append(["位号", "值"])
+            w.active.append(["C1", "=1+1"])
+            w.save(path)
+            w.close()
+            with self.assertRaisesRegex(ValueError, "公式"):
+                parse(path)

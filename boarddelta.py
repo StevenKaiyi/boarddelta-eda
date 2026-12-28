@@ -1,7 +1,8 @@
 """Compare two exported, local BOMs at placement granularity."""
 from __future__ import annotations
 import argparse, csv, io, json, re, sys
-from collections import Counter
+from collections import Counter, defaultdict
+from zipfile import BadZipFile
 from dataclasses import dataclass, asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -29,8 +30,10 @@ def rows(path):
             raise ValueError("读取 xlsx 需要 openpyxl，或先将工作表导出为 CSV")
         wb=openpyxl.load_workbook(path, read_only=True, data_only=False)
         try:
-            for r in wb.active.values:
-                yield [str(v).strip() if v is not None else "" for v in r]
+            for i, cells in enumerate(wb.active.iter_rows(), 1):
+                if any(c.data_type in ("f", "e") for c in cells):
+                    raise ValueError(f"工作表第 {i} 行包含公式或错误值，请先转为有效值")
+                yield [str(c.value).strip() if c.value is not None else "" for c in cells]
         finally:
             wb.close()
         return
@@ -106,12 +109,20 @@ def parse(path):
                 hdr=list(map(norm,r))
                 cols={k:next((hdr.index(norm(a)) for a in aliases.split("|") if norm(a) in hdr),None)
                       for k,aliases in ALIASES.items()}
-                if cols["ref"] is None and line<=24:
+                if line > 24:
+                    raise ValueError("前 24 行未找到有效的 BOM 表头")
+                if cols["ref"] is None:
                     continue
-                if cols["ref"] is None or not any(cols[x] is not None for x in ("value","comment","footprint","part","mpn")):
+                if not any(cols[x] is not None for x in ("value","comment","footprint","part","mpn")):
                     raise ValueError("缺少有效的 BOM 表头")
+                for key in ("ref", "part", "qty", "fit", "dnp", "price", "footprint"):
+                    names = {norm(x) for x in ALIASES[key].split("|")}
+                    if sum(h in names for h in hdr) > 1:
+                        raise ValueError(f"存在多个{ALIASES[key].split('|')[0]}列，无法确定以哪列为准")
                 columns=cols
                 continue
+            if len(r) > len(hdr) and any(r[len(hdr):]):
+                raise ValueError("数据超出表头列数，请检查合并位号是否用引号包裹")
             def get(k):
                 i=columns[k]
                 return r[i] if i is not None and i<len(r) else ""
@@ -125,8 +136,14 @@ def parse(path):
                 number=Decimal(price)
                 if not number.is_finite() or number<0 or number>10**9:
                     raise ValueError("单价异常")
-                price=str(number.normalize())
-            fit=parse_fit(get("fit"),False) and parse_fit(get("dnp"),True)
+                if number and number.as_tuple().exponent < -12:
+                    raise ValueError("单价最多支持 12 位小数")
+                price=format(number.normalize(),"f") if number else "0"
+            assembly = parse_fit(get("fit"), False)
+            dnp_assembly = parse_fit(get("dnp"), True)
+            if get("fit") and get("dnp") and assembly != dnp_assembly:
+                raise ValueError("装配与 DNP 两列相互冲突")
+            fit = assembly and dnp_assembly
             value=get("value") or get("comment")
             comment=get("comment") if get("comment")!=value else ""
             item=Part(line,value,comment,get("footprint"),get("part").upper(),get("mpn"),fit,price)
@@ -134,7 +151,7 @@ def parse(path):
                 if ref in result:
                     raise ValueError(f"位号 {ref} 重复，首次出现于第 {result[ref].line} 行")
                 result[ref]=item
-    except (ValueError,InvalidOperation,csv.Error) as e:
+    except (ValueError,InvalidOperation,csv.Error,BadZipFile) as e:
         raise ValueError(f"{path.name} 第 {locals().get('line',1)} 行：{e}") from e
     if not result:
         raise ValueError(f"{path.name} 缺少可比较的器件")
@@ -146,11 +163,44 @@ def quote(parts):
         return format(sum((Decimal(v.price) for v in active),Decimal(0)),"f")
     return None
 
-def compare(old,new):
+def natural(ref):
+    return tuple((1,int(s)) if s.isdigit() else (0,s) for s in re.split(r"(\d+)",ref))
+
+
+def allocation(items):
+    groups = defaultdict(set)
+    for ref, p in items.items():
+        if p.fit and p.part:
+            groups[p.part].add(ref)
+    return groups
+
+
+def trace_parts(old, new):
+    """Keep movements even when they cancel in the purchasing totals."""
+    before, after = allocation(old), allocation(new)
+    trace = []
+    for part in sorted(before.keys() | after.keys(), key=natural):
+        a, b = before[part], after[part]
+        if a != b:
+            trace.append(dict(part=part, before=len(a), after=len(b), delta=len(b)-len(a),
+                              lost=sorted(a-b, key=natural), gained=sorted(b-a, key=natural)))
+    return trace
+
+
+def compare(old,new,boards=1):
+    if type(boards) is not int or not 1 <= boards <= 1000000:
+        raise ValueError("板数须为 1 到 1000000 的整数")
     changes=[]
     counts=Counter()
     risks=[]
-    natural=lambda ref:tuple((1,int(s)) if s.isdigit() else (0,s) for s in re.split(r"(\d+)",ref))
+    trace = trace_parts(old, new)
+    moved = {ref for node in trace if not node["delta"] for ref in node["gained"]}
+    # A supplier code pointing to different packages/MPNs needs human review.
+    conflicts = {}
+    for part, refs in allocation(new).items():
+        for attr, name in (("footprint", "封装"), ("mpn", "制造商料号")):
+            if len({getattr(new[r], attr).strip() for r in refs if getattr(new[r], attr)}) > 1:
+                conflicts.setdefault(part, []).append(name)
     for ref in sorted(old.keys()|new.keys(),key=natural):
         a,b=old.get(ref),new.get(ref)
         if a and b:
@@ -166,16 +216,21 @@ def compare(old,new):
             risks.append(dict(ref=ref,line=b.line,reason="缺封装"))
         if "footprint" in fields and b.fit:
             risks.append(dict(ref=ref,line=b.line,reason="封装有变化，核对焊盘"))
+        if ref in moved:
+            risks.append(dict(ref=ref, line=b.line, reason=f"{b.part} 总量未变，核对位号迁移"))
+        if b and b.fit and b.part in conflicts:
+            risks.append(dict(ref=ref, line=b.line, reason=f"{b.part} 对应多个{'、'.join(conflicts[b.part])}，核对料号"))
         if kind!="same":
             changes.append(dict(ref=ref,kind=kind,fields=fields,old=asdict(a) if a else None,new=asdict(b) if b else None))
-    def qty(items):
-        return Counter(p.part for p in items.values() if p.fit and p.part)
-    q,r=qty(old),qty(new)
-    deltas={k:r[k]-q[k] for k in sorted(q.keys()|r.keys()) if r[k]!=q[k]}
+    deltas={x["part"]:x["delta"] for x in trace if x["delta"]}
     before,after=quote(old),quote(new)
     cost=format(Decimal(after)-Decimal(before),"f") if before is not None and after is not None else None
+    missing = lambda parts: sorted((r for r,p in parts.items() if p.fit and not p.part),key=natural)
     return dict(counts={k:counts[k] for k in ("added","removed","changed","same")},
                 changes=changes,risks=risks,purchase_delta=deltas,
+                trace=trace, missing_codes=dict(old=missing(old), new=missing(new)),
+                batch=dict(boards=boards, purchase_delta={k:v*boards for k,v in deltas.items()},
+                           delta_cny=format(Decimal(cost)*boards,"f") if cost is not None else None),
                 cost_cny=dict(old=before,new=after,delta=cost))
 
 def main():
@@ -185,9 +240,10 @@ def main():
     p.add_argument("--json",type=Path,help="保存 JSON 报告")
     p.add_argument("--html",type=Path,help="保存可离线查看的 HTML 报告")
     p.add_argument("--check",action="store_true",help="有待复核风险时返回 1")
+    p.add_argument("--boards",type=int,default=1,help="按相同板数换算计划用量，默认 1")
     args=p.parse_args()
     try:
-        report=compare(parse(args.before),parse(args.after))
+        report=compare(parse(args.before),parse(args.after),args.boards)
         raw=json.dumps(report,ensure_ascii=False,indent=2)
         targets=[p for p in (args.json,args.html) if p]
         paths=[args.before,args.after]

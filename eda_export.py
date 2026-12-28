@@ -10,25 +10,50 @@ import tempfile
 from boarddelta import parse
 
 
-def request_for(name):
+def request_for(name, page=None, single_page=False):
     # No project writes, file system access or network calls in the editor.
     return """
 const expected = %s;
-if (!await eda.dmt_Project.waitForReady()) throw Error("Project not ready");
 const current = async () => await eda.dmt_Project.getCurrentProjectInfo();
-const p = await current();
-if (!p || !p.uuid || p.friendlyName !== expected) throw Error("Wrong project");
+// A freshly opened headless session may initially have no bound project.
+let p;
+for (let n = 0; n < 4; n++) {
+    const ready = await eda.dmt_Project.waitForReady(undefined, 8000);
+    const candidate = await current();
+    if (candidate?.uuid && candidate.friendlyName !== expected) throw Error("Wrong project");
+    if (ready && candidate?.uuid) { p = candidate; break; }
+}
+if (!p) throw Error("工程尚未就绪，未执行导出");
+const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+if (!Array.isArray(pages) || !pages.length) throw Error("未找到原理图页");
+const requested = %s;
+let doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+if (requested !== null || %s) {
+    const matches = requested === null ? pages : pages.filter(page => page.name === requested);
+    if (matches.length !== 1) throw Error("请用 --page 指定唯一的原理图页名");
+    const target = matches[0].uuid;
+    const tab = await eda.dmt_EditorControl.openDocument(target);
+    if (!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab, 20000))
+        throw Error("原理图页未就绪");
+    doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+    if (!doc || doc.uuid !== target) throw Error("未能定位所选图页");
+}
+if (!doc || !pages.some(page => page.uuid === doc.uuid))
+    throw Error("未选中原理图页，请先打开原理图，或使用 --page 或 --single-page");
 const stable = await eda.sch_Document.waitForAllDocsConsistent({timeoutMs: 20000});
 if (!stable.ok) throw Error("Open a schematic and wait for it to settle");
 const file = await eda.sch_ManufactureData.getBomFile("BoardDelta", "csv");
-if (!file || (await current())?.uuid !== p.uuid) throw Error("Project changed or export failed");
+if (!file) throw Error("未返回 BOM，请确认图页有器件且已保存");
+if ((await current())?.uuid !== p.uuid ||
+    (await eda.dmt_SelectControl.getCurrentDocumentInfo())?.uuid !== doc.uuid)
+    throw Error("导出期间工程或图页已切换，已丢弃结果");
 return await file.text();
-""" % json.dumps(name, ensure_ascii=True)
+""" % (json.dumps(name), json.dumps(page), json.dumps(single_page))
 
 
-def fetch(exe, session, name):
-    cmd = [exe, "invoke", "--session", session, "--code-file", "-"]
-    run = subprocess.run(cmd, input=request_for(name), capture_output=True,
+def fetch(exe, session, name, page=None, single_page=False):
+    cmd = [exe, "invoke", "--session", session, "--timeout", "80000", "--code-file", "-"]
+    run = subprocess.run(cmd, input=request_for(name, page, single_page), capture_output=True,
                          encoding="utf-8", timeout=90, check=False)
     response = json.loads(run.stdout.lstrip("\ufeff"))
     if run.returncode or response.get("ok") is not True:
@@ -57,13 +82,16 @@ def main():
     p = argparse.ArgumentParser(description="从已打开的嘉立创 EDA 专业版工程只读导出 BOM")
     p.add_argument("--session", required=True, help="从 session list 确认的会话 ID")
     p.add_argument("--project", required=True, help="工程显示名，必须完全匹配")
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument("--single-page", action="store_true", help="仅当工程只有一页原理图时打开该页")
+    selection.add_argument("--page", help="在所选会话打开指定的唯一原理图页")
     p.add_argument("--exe", default="lceda-pro", help="嘉立创 EDA 专业版可执行文件路径")
     p.add_argument("out", type=Path, help="新的 .tsv 或 .csv 文件路径")
     args = p.parse_args()
     try:
         if os.path.lexists(args.out):
             raise ValueError("目标已存在，请另取文件名")
-        n = save(fetch(args.exe, args.session, args.project), args.out)
+        n = save(fetch(args.exe, args.session, args.project, args.page, args.single_page), args.out)
         print(f"已保存 {n} 个位号到 {args.out}")
         return 0
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
