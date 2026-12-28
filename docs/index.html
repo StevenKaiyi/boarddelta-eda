@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="嘉立创 EDA 专业版物料清单改版核对。实机对比、位号互换和异常处理演示。#嘉立创EDA AI生态热身赛">
+<title>BoardDelta · 物料改版核对演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#102e3b;color:#f0f8f8;font:17px/1.6 "Microsoft YaHei",sans-serif}
+main{max-width:1060px;margin:auto;padding:26px 24px 38px}
+nav,footer{display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
+nav b{color:#8ae7d1;font:700 25px "Segoe UI",sans-serif}nav span,footer{color:#a8c8ca;font-size:15px}
+h1{margin:24px 0 4px;font-size:clamp(23px,3vw,34px);line-height:1.35}p{margin:8px 0 20px;color:#c4dce1}
+video{border:1px solid #48707d;border-radius:12px;display:block;width:100%;max-height:68vh;background:#081f29;aspect-ratio:8/5}
+a{color:#9befda;text-underline-offset:4px}footer{margin-top:18px}section{border-top:1px solid #385763;margin-top:22px;padding-top:20px}
+</style></head>
+<body><main><nav><b>BoardDelta</b><span>#嘉立创EDA AI生态热身赛</span></nav>
+<h1>总用量没变，哪两颗电阻换了位置？</h1>
+<p>把合并的 BOM 展开到每个位号，核对换料、封装和批量用量。演示含嘉立创 EDA 专业版实机导出数据及合成对照。</p>
+<video controls playsinline preload="metadata" aria-label="BoardDelta 操作演示，画面含中文说明，无声" src="./demo.mp4">请使用下方链接下载演示。</video>
+<footer><span>72 秒 · 中文画面说明 · 无声</span><a href="./demo.mp4">直接播放 MP4</a><a href="https://github.com/StevenKaiyi/boarddelta-eda">源代码与复现步骤 ↗</a></footer>
+<section>演示内容<p>先看真实清单中 C2 的新增与 R2 的封装变化，再看两颗电阻互换时的零净变化提示。最后验证重复位号拦截、合并和排序的对照结果。工具不判断电气正确性或焊盘是否兼容。</p>
+<p>12 月 27 日完成 CLI 试用和原型，12 月 28 日立项通过后开发位号迁移、批量核对、图页选择和交互报告。开发与测试使用 Codex 辅助。</p></section>
+</main></body></html>
