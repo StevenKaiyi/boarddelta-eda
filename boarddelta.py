@@ -193,6 +193,7 @@ def compare(old,new,boards=1):
     changes=[]
     counts=Counter()
     risks=[]
+    unchanged_risks=[]
     trace = trace_parts(old, new)
     moved = {ref for node in trace if not node["delta"] for ref in node["gained"]}
     # A supplier code pointing to different packages/MPNs needs human review.
@@ -210,6 +211,7 @@ def compare(old,new,boards=1):
             kind="added" if b else "removed"
             fields=[]
         counts[kind]+=1
+        n_risks=len(risks)
         if b and b.fit and not b.part:
             risks.append(dict(ref=ref,line=b.line,reason="缺供应商料号"))
         if b and b.fit and not b.footprint:
@@ -222,6 +224,8 @@ def compare(old,new,boards=1):
             risks.append(dict(ref=ref, line=b.line, reason=f"{b.part} 对应多个{'、'.join(conflicts[b.part])}，核对料号"))
         if kind!="same":
             changes.append(dict(ref=ref,kind=kind,fields=fields,old=asdict(a) if a else None,new=asdict(b) if b else None))
+        elif len(risks)>n_risks:
+            unchanged_risks.append(dict(ref=ref,kind=kind,fields=[],old=asdict(a),new=asdict(b)))
     deltas={x["part"]:x["delta"] for x in trace if x["delta"]}
     before,after=quote(old),quote(new)
     cost=format(Decimal(after)-Decimal(before),"f") if before is not None and after is not None else None
@@ -229,6 +233,7 @@ def compare(old,new,boards=1):
     return dict(counts={k:counts[k] for k in ("added","removed","changed","same")},
                 changes=changes,risks=risks,purchase_delta=deltas,
                 trace=trace, missing_codes=dict(old=missing(old), new=missing(new)),
+                unchanged_risks=unchanged_risks,
                 batch=dict(boards=boards, purchase_delta={k:v*boards for k,v in deltas.items()},
                            delta_cny=format(Decimal(cost)*boards,"f") if cost is not None else None),
                 cost_cny=dict(old=before,new=after,delta=cost))

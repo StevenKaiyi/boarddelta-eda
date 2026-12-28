@@ -5,6 +5,8 @@ from unittest.mock import patch
 from subprocess import CompletedProcess
 
 from boarddelta import parse, compare
+from report import render
+from desktop import review
 from eda_export import request_for, fetch
 
 HERE = Path(__file__).parent / "examples"
@@ -38,6 +40,27 @@ class ReviewTests(unittest.TestCase):
     def test_same_code_multiple_packages(self):
         b = self.read("位号,值,封装,供应商编号\nR1,10k,R0603,AA\nR2,10k,R0402,AA")
         self.assertEqual(len(compare(b,b)["risks"]), 2)
+        output = render(compare(b,b), "A", "B")
+        self.assertIn('id="r-R1"', output)
+        self.assertIn('id="r-R2"', output)
+
+    def test_report_shows_movement_and_batch(self):
+        r = compare(parse(HERE/"swap-a.csv"), parse(HERE/"swap-b.csv"), 100)
+        page = render(r, "A", "B")
+        self.assertIn("总量相同", page)
+        self.assertIn("100 块增减", page)
+        self.assertIn('href="#r-R1"', page)
+
+    def test_desktop_generates_unique_folders(self):
+        with TemporaryDirectory() as directory:
+            a, b = HERE/"swap-a.csv", HERE/"swap-b.csv"
+            page, n = review(a, b, 100, directory)
+            page2, _ = review(a, b, 100, directory)
+            self.assertNotEqual(page, page2)
+            self.assertTrue(page.is_file() and page.with_suffix(".json").is_file())
+            self.assertEqual(n, 2)
+            with self.assertRaisesRegex(ValueError, "同一个文件"):
+                review(a, a, 100, directory)
 
     def test_do_not_silently_shift_columns(self):
         for case in ["位号,值,封装\nR1,R2,10k,R0402",
